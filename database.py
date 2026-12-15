@@ -172,6 +172,20 @@ def save_ticket(ticket: dict):
         conn.commit()
 
 
+def close_missing_ticket(channel_id: int, guild_id: int) -> bool:
+    """Keep the original application, even when its Discord channel is gone."""
+    with _lock, get_conn() as conn:
+        result = conn.execute(
+            """
+            UPDATE tickets
+            SET status = 'closed', closed_at = strftime('%Y-%m-%dT%H:%M:%f', 'now')
+            WHERE channel_id = ? AND guild_id = ? AND status = 'open'
+            """,
+            (str(channel_id), guild_id),
+        )
+        return result.rowcount == 1
+
+
 def delete_ticket(channel_id):
     with _lock:
         conn = get_conn()
@@ -251,6 +265,16 @@ def load_panel(key: str):
         return json.loads(row["value"])
     except ValueError:
         return None
+
+
+def insert_panel_if_absent(key: str, value: dict) -> bool:
+    """Do not replace a panel created while the history lookup was running."""
+    with _lock, get_conn() as conn:
+        result = conn.execute(
+            "INSERT INTO panel (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
+        return result.rowcount == 1
 
 
 def save_panel(key: str, value):

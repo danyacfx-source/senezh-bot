@@ -14,8 +14,9 @@ from cogs.tickets import (
     TicketCog,
     TicketCloseView,
     TicketClosedView,
+    reconcile_open_tickets,
 )
-from cogs.vacations import VacationCog, RequestVacationView
+from cogs.vacations import VacationCog, RequestVacationView, reconcile_vacation_panel
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,6 +37,24 @@ if _proxy_url:
     _bot_options["proxy"] = _proxy_url
 
 bot = commands.Bot(command_prefix="!", intents=intents, **_bot_options)
+_recovery_lock = asyncio.Lock()
+
+
+@bot.listen("on_ready")
+async def reconcile_discord_state():
+    # Discord can dispatch READY again while an earlier lookup is in flight.
+    if _recovery_lock.locked():
+        return
+    async with _recovery_lock:
+        for guild in bot.guilds:
+            if guild.unavailable:
+                continue
+            for check in (reconcile_open_tickets, reconcile_vacation_panel):
+                try:
+                    changed = await check(bot, guild)
+                    logging.info("%s changed=%d", check.__name__, changed)
+                except Exception:
+                    logging.exception("Ошибка проверки %s", check.__name__)
 
 
 @bot.event

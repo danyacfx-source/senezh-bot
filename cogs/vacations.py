@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta
 
 import discord
@@ -12,6 +13,8 @@ GUILD_ID = 1386368131500609546
 VACATION_RETURN_NOTIFIED = set()
 
 PANEL_KEY = "vacation_panel"
+INFO_PANEL_TITLE = "Система отпусков | Информация"
+REQUEST_PANEL_TITLE = "Система отпусков | Панель"
 
 
 def load_vacations():
@@ -45,7 +48,7 @@ async def send_vacation_log(bot, title, description, color=discord.Color.orange(
 
 def build_info_panel_embed(data):
     embed = discord.Embed(
-        title="Система отпусков | Информация",
+        title=INFO_PANEL_TITLE,
         color=discord.Color.orange(),
     )
 
@@ -85,7 +88,7 @@ def build_info_panel_embed(data):
 
 def build_request_panel_embed():
     embed = discord.Embed(
-        title="Система отпусков | Панель",
+        title=REQUEST_PANEL_TITLE,
         description=(
             "Нажмите кнопку ниже, чтобы подать заявку на отпуск.\n\n"
             "🔹 **Взять отпуск** — подать заявку\n"
@@ -350,6 +353,61 @@ class RequestVacationView(discord.ui.View):
         )
 
         await update_vacation_panel(interaction.client)
+
+
+def _has_vacation_buttons(message: discord.Message) -> bool:
+    if not all(isinstance(row, discord.ActionRow) for row in message.components):
+        return False
+    buttons = [button for row in message.components for button in row.children]
+    expected = {button.custom_id for button in RequestVacationView().children}
+    return (
+        len(buttons) == len(expected)
+        and all(isinstance(button, discord.Button) and not button.disabled for button in buttons)
+        and {button.custom_id for button in buttons} == expected
+    )
+
+
+async def reconcile_vacation_panel(bot, guild) -> bool:
+    """Recover a missing binding without sending or editing any Discord messages."""
+    if guild.id != GUILD_ID or bot.user is None:
+        return False
+    channel = guild.get_channel(config.VACATION_PANEL_CHANNEL)
+    if not isinstance(channel, discord.TextChannel):
+        return False
+
+    try:
+        if db.load_panel(PANEL_KEY) is not None:
+            return False
+        info_id = request_id = None
+        async for message in channel.history(limit=100):
+            if message.author.id != bot.user.id or message.webhook_id is not None:
+                continue
+            if len(message.embeds) != 1:
+                continue
+            title = message.embeds[0].title
+            if title == INFO_PANEL_TITLE:
+                if info_id is not None or message.components:
+                    return False
+                info_id = message.id
+            elif title == REQUEST_PANEL_TITLE:
+                if request_id is not None or not _has_vacation_buttons(message):
+                    return False
+                request_id = message.id
+
+        # /vacation_panel always sends the information embed first.
+        if info_id is None or request_id is None or info_id >= request_id:
+            return False
+        return db.insert_panel_if_absent(
+            PANEL_KEY,
+            {
+                "channel_id": channel.id,
+                "info_message_id": info_id,
+                "request_message_id": request_id,
+            },
+        )
+    except Exception as exc:
+        logging.warning("Не удалось восстановить привязку панели отпусков (%s)", type(exc).__name__)
+        return False
 
 
 class VacationCog(commands.Cog):

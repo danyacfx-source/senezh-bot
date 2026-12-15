@@ -1,6 +1,5 @@
 import json
 import logging
-from datetime import datetime
 from io import BytesIO
 
 import discord
@@ -86,12 +85,48 @@ def _load_tickets() -> dict:
     return db.load_tickets()
 
 
-def _save_tickets(tickets: dict):
-    for ticket in tickets.values():
+def _ticket_timestamp() -> str:
+    # Existing rows store UTC without an offset.
+    return discord.utils.utcnow().replace(tzinfo=None).isoformat()
+
+
+def _save_ticket(ticket: dict):
+    # Other tickets may have changed while this handler awaited Discord.
+    try:
+        db.save_ticket(ticket)
+    except Exception as e:
+        logging.error("Ошибка сохранения тикета: %s", e)
+
+
+async def reconcile_open_tickets(bot: commands.Bot, guild: discord.Guild) -> int:
+    """Close only tickets whose channel Discord confirms no longer exists."""
+    closed = 0
+    for key, ticket in _load_tickets().items():
+        if guild.unavailable:
+            break
+        if ticket.get("status") != "open" or ticket.get("guild_id") != guild.id:
+            continue
         try:
-            db.save_ticket(ticket)
-        except Exception as e:
-            logging.error("Ошибка сохранения тикета: %s", e)
+            channel_id = int(key)
+        except (TypeError, ValueError):
+            continue
+        if not 0 < channel_id < 2**64 or str(channel_id) != key:
+            continue
+        if guild.get_channel(channel_id) is not None:
+            continue
+        try:
+            await bot.fetch_channel(channel_id)
+        except discord.NotFound as exc:
+            # A cache miss or a generic HTTP 404 is not proof of channel deletion.
+            if exc.status != 404 or exc.code != 10003:
+                continue
+            if guild.unavailable or guild.get_channel(channel_id) is not None:
+                continue
+            if db.close_missing_ticket(channel_id, guild.id):
+                closed += 1
+        except Exception as exc:
+            logging.warning("Не удалось проверить канал тикета (%s)", type(exc).__name__)
+    return closed
 
 
 async def _send_ticket_log(bot, title: str, description: str, color=discord.Color.blue()):
@@ -137,9 +172,9 @@ class TicketCloseConfirmView(discord.ui.View):
 
         if ticket_data:
             ticket_data["status"] = "closed"
-            ticket_data["closed_at"] = datetime.utcnow().isoformat()
+            ticket_data["closed_at"] = _ticket_timestamp()
             ticket_data["closed_by"] = interaction.user.id
-            _save_tickets(tickets)
+            _save_ticket(ticket_data)
 
             creator_id = ticket_data.get("user_id")
             if creator_id:
@@ -275,7 +310,7 @@ class TicketClosedView(discord.ui.View):
             embed = discord.Embed(
                 title=f"Транскрипт: {channel.name}",
                 color=discord.Color.greyple(),
-                timestamp=datetime.utcnow(),
+                timestamp=discord.utils.utcnow(),
             )
             embed.set_footer(text=f"Канал: {channel.name} | Транскрипт: {interaction.user}")
 
@@ -319,8 +354,8 @@ class TicketClosedView(discord.ui.View):
 
         ticket_data["status"] = "approved"
         ticket_data["approved_by"] = interaction.user.id
-        ticket_data["approved_at"] = datetime.utcnow().isoformat()
-        _save_tickets(tickets)
+        ticket_data["approved_at"] = _ticket_timestamp()
+        _save_ticket(ticket_data)
 
         if member:
             try:
@@ -369,8 +404,8 @@ class TicketClosedView(discord.ui.View):
 
         ticket_data["status"] = "rejected"
         ticket_data["rejected_by"] = interaction.user.id
-        ticket_data["rejected_at"] = datetime.utcnow().isoformat()
-        _save_tickets(tickets)
+        ticket_data["rejected_at"] = _ticket_timestamp()
+        _save_ticket(ticket_data)
 
         if member:
             try:
@@ -511,7 +546,7 @@ class TicketCog(commands.Cog):
             title=cfg["title"],
             description=cfg["question"],
             color=cfg["color"],
-            timestamp=datetime.utcnow(),
+            timestamp=discord.utils.utcnow(),
         )
         embed.set_author(name=user.display_name, icon_url=user.display_avatar.url)
         embed.set_footer(text=f"ID: {user.id}")
@@ -523,15 +558,15 @@ class TicketCog(commands.Cog):
             view=TicketCloseView(),
         )
 
-        tickets[str(channel.id)] = {
+        ticket_data = {
             "user_id": user.id,
             "channel_id": channel.id,
             "type": ticket_type,
             "status": "open",
-            "created_at": datetime.utcnow().isoformat(),
+            "created_at": _ticket_timestamp(),
             "guild_id": guild.id,
         }
-        _save_tickets(tickets)
+        _save_ticket(ticket_data)
 
         await _send_ticket_log(
             self.bot,
