@@ -1,0 +1,15 @@
+[Unit]
+Description=Snapshot and verify the Senezh bot database
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /opt/senezh-bot/deploy/backup.py /opt/senezh-bot/data/senezh.db /var/backups/senezh-bot
+TimeoutStartSec=3min
+Nice=10
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/backups/senezh-bot
+PrivateNetwork=yes

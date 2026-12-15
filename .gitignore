@@ -1,4 +1,12 @@
 .env
+.env.*
+!.env.example
+*.env
+data/
+backups/
+last_backup_date.txt
+*.db-journal
+*.sqlite*
 __pycache__/
 *.pyc
 venv/

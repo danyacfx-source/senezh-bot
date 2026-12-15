@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!requirements.txt
+!bot.py
+!config.py
+!database.py
+!webpanel.py
+!cogs/
+!cogs/*.py
+!webpanel/
+!webpanel/index.html
+!deploy/
+!deploy/healthcheck.py
